@@ -10,7 +10,7 @@ link across instead of copying text.
 
 | path | what it is |
 |------|------------|
-| `github-mcp-proxy.mjs` | the proxy: node, zero dependencies, stdlib only; static filter + request path |
+| `github-mcp-proxy.mjs` | the proxy: node (>= 20.11 for `import.meta.dirname`), zero dependencies, stdlib only; static filter + request path |
 | `github-mcp-policy.mjs` | the policy tier: decisions that need a forge lookup (helpers, knobs, coverage) |
 | `github-mcp-proxy.sh` | `up` / `down` / `status`; `up` runs the installed copy `~/.local/bin/github-mcp-proxy.mjs` |
 | `github-mcp-proxy.rules.json` | committed default rules (= `hobby` profile); this is what installs |
@@ -165,8 +165,8 @@ tests/e2e.sh        # live: installs files to ~/.local/bin, walks all
                     # `gh` logged in; exit 0 = all green
 ```
 
-CI runs the first two on every push/PR. The e2e stays local: CI must
-never hold a `gh` credential.
+CI runs the three offline steps above on every push to `main` and on pull
+requests. The e2e stays local: CI must never hold a `gh` credential.
 
 ## House rules
 

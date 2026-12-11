@@ -27,11 +27,11 @@ time, and is never written to disk or passed into the sandbox.
 | `github-mcp-proxy.rules.json` | call rules: `tools/call` requests matching a rule are answered locally, never forwarded |
 | `skills/github-mcp-proxy-rules/` | install skill: three rule profiles plus the schema drift check (see "Call filtering") |
 | `tests/` | `validate.sh` (offline rule validation) and `e2e.sh` (live profile walk) |
-| `.github/workflows/ci.yml` | CI: syntax checks, proxy selftest and offline rule validation on every push/PR |
+| `.github/workflows/ci.yml` | CI: syntax checks, proxy selftest and offline rule validation on every push to `main` and on pull requests |
 
 ## Install
 
-Prerequisites: `node`, and `gh` logged in (`gh auth status` must succeed on
+Prerequisites: `node` >= 20.11, and `gh` logged in (`gh auth status` must succeed on
 the host).
 
 ```sh
@@ -230,7 +230,7 @@ Deliberately minimal. Treat it as a tool you read and run, not a product:
   changelog, no npm package (installation is copying two files). Dependabot
   watches the CI action and nothing else.
 - **CI runs the checks, and that is all.** The workflow runs the syntax checks,
-  the proxy selftest and the offline smoke suite - it is the same list a
+  the proxy selftest and the offline rule validation - it is the same list a
   contributor runs by hand, not a linter fleet or a release pipeline.
 - **No auto-restart.** One plain background process, no systemd unit; it dies
   on reboot or logout (see Install).
@@ -549,8 +549,8 @@ install, and you can read the whole thing in one sitting.
   exit 0 = all green.
 
 CI (`.github/workflows/ci.yml`) runs the syntax checks, the proxy selftest
-(filter and guard decisions, offline) and the offline rule test on every push
-and pull request. The e2e stays local on purpose: it
+(filter and guard decisions, offline) and the offline rule validation on every
+push to `main` and on pull requests. The e2e stays local on purpose: it
 needs a logged-in `gh` with GitHub MCP access on the host, and CI must
 not hold that credential.
 
