@@ -71,6 +71,7 @@ export function createPolicy({
   }
   // A comment id names the pull request authoritatively; the number on the call may be absent or a decoy.
   const commentNumber = async (owner, repo, id, kind) => {
+    if (!Number.isInteger(id)) throw new Error("comment id is not a number")
     const j = await get(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${kind}/comments/${id}`)
     const url = String((kind === "pulls" ? j?.pull_request_url : j?.issue_url) ?? "")
     const number = Number(url.split("/").pop())

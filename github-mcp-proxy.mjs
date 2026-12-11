@@ -253,6 +253,9 @@ eq("curated default keeps advisory lookups on", true, DEFAULT_TOOLSETS.split(","
     await refused(guard(own, {}), prCall("issue_write", { owner: "a", repo: "b", method: "update", issue_number: "7", title: "x" })))
   eq("policy: an issue_write update with a misspelt number field is refused", true,
     await refused(guard(own, {}), prCall("issue_write", { owner: "a", repo: "b", method: "update", issueNumber: 7, title: "x" })))
+  eq("policy: a comment id that is not a number is refused", true,
+    await refused(guard(own, comments),
+      prCall("add_issue_comment", { owner: "a", repo: "b", issue_number: 9, comment_id: "5/../7", body: "x" })))
   eq("policy: an issue_write update without a method is refused", true,
     await refused(guard(own, {}), prCall("issue_write", { owner: "a", repo: "b", issue_number: "7", title: "x" })))
   eq("policy: issue_write updating a foreign pull request is refused", true,
