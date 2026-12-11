@@ -226,10 +226,12 @@ Deliberately minimal. Treat it as a tool you read and run, not a product:
 
 - **No version pinning.** It runs whatever `node` and `gh` are on your `PATH`
   and talks to whatever GitHub serves today.
-- **No update checks, no releases.** `git pull` is the upgrade path; there are
-  no tags, no changelog, no npm package (installation is copying two files).
-- **No CI/CD toolchain.** Nothing automated runs on this repo: no tests, no
-  linters, no release pipeline. What you push is what you ran locally.
+- **No releases.** `git pull` is the upgrade path; there are no tags, no
+  changelog, no npm package (installation is copying two files). Dependabot
+  watches the CI action and nothing else.
+- **CI runs the checks, and that is all.** The workflow runs the syntax checks,
+  the proxy selftest and the offline smoke suite - it is the same list a
+  contributor runs by hand, not a linter fleet or a release pipeline.
 - **No auto-restart.** One plain background process, no systemd unit; it dies
   on reboot or logout (see Install).
 
