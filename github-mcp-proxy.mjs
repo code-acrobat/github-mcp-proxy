@@ -9,7 +9,6 @@ import { execFileSync } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 
-
 const PORT = Number(process.env.PORT || 3719)
 const TARGET = new URL(process.env.GITHUB_MCP_URL || "https://api.githubcopilot.com/mcp/")
 // Toolsets injected as x-mcp-toolsets: the host's list when set (even empty), else the curated default; a client header never expands it.
@@ -250,6 +249,12 @@ eq("curated default keeps advisory lookups on", true, DEFAULT_TOOLSETS.split(","
       prCall("request_copilot_review", { owner: "a", repo: "b", pullNumber: 7 })))
   eq("policy: issue_write creating an issue is not a pull request write", false,
     await refused(guard(own, {}), prCall("issue_write", { owner: "a", repo: "b", method: "create", title: "x" })))
+  eq("policy: an issue_write update with a string number is refused", true,
+    await refused(guard(own, {}), prCall("issue_write", { owner: "a", repo: "b", method: "update", issue_number: "7", title: "x" })))
+  eq("policy: an issue_write update with a misspelt number field is refused", true,
+    await refused(guard(own, {}), prCall("issue_write", { owner: "a", repo: "b", method: "update", issueNumber: 7, title: "x" })))
+  eq("policy: an issue_write update without a method is refused", true,
+    await refused(guard(own, {}), prCall("issue_write", { owner: "a", repo: "b", issue_number: "7", title: "x" })))
   eq("policy: issue_write updating a foreign pull request is refused", true,
     await refused(
       guard(own, { "/user": { login: "bob" }, "/repos/a/b/issues/7": { user: { login: "alice" }, pull_request: {} } }),

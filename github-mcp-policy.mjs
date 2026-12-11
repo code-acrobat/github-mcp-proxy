@@ -87,8 +87,8 @@ export function createPolicy({
     const scope = config[knob]
     if (scope === "none") return `${setting}=none refuses ${name}`
     if (scope === "any" || CREATE_TOOLS.has(name)) return null
-    // issue_write creates a new issue without naming one; nothing existing is touched
-    if (name === "issue_write" && !Number.isInteger(args.issue_number)) return null
+    // only issue_write's create path names no existing issue; any other shape must resolve one
+    if (name === "issue_write" && args.method === "create" && args.issue_number == null) return null
     const { owner, repo } = args
     if (typeof owner !== "string" || typeof repo !== "string") return `${name} needs owner/repo while ${setting}=own`
     try {
