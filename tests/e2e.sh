@@ -130,7 +130,7 @@ mkdir -p "$(dirname "$ENVF")"
 
 # ship current files, then walk the profiles (a fresh HOME has no ~/.local/bin)
 mkdir -p "$BIN"
-cp github-mcp-proxy.mjs github-mcp-proxy.sh github-mcp-proxy.rules.json "$BIN/"
+cp github-mcp-proxy.mjs github-mcp-policy.mjs github-mcp-proxy.sh github-mcp-proxy.rules.json "$BIN/"
 # each profile needs a stamp for this walk's policy, or the lock refuses the assertions.
 # Source the env file the section just wrote: `up` does, so the stamp must see it too.
 stampit() {
