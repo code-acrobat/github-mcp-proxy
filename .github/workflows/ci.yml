@@ -16,6 +16,7 @@ jobs:
       - name: syntax
         run: |
           node --check github-mcp-proxy.mjs
+          node --check github-mcp-policy.mjs
           for f in github-mcp-proxy.sh tests/*.sh; do bash -n "$f"; done
       - name: proxy selftest (policy logic, offline)
         run: node github-mcp-proxy.mjs --selftest

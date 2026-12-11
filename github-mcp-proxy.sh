@@ -14,6 +14,14 @@ fi
 # per port, after the env: an instance on another PORT gets its own log
 LOG="${GITHUB_MCP_LOG:-$STATE/github-mcp-proxy-$PORT.log}"
 
+# the proxy imports its policy tier as a sibling; a stale install otherwise dies in node
+need_policy() {
+  case "$(printf '%s' "${GITHUB_MCP_POLICY:-}" | tr '[:upper:]' '[:lower:]')" in
+    off | 0 | no | false) return 0 ;;
+  esac
+  [ -r "$HOME/.local/bin/github-mcp-policy.mjs" ]     || { echo "missing ~/.local/bin/github-mcp-policy.mjs — re-run the install, or set GITHUB_MCP_POLICY=off" >&2; exit 1; }
+}
+
 # match the proxy process only: argv[0] ends in `node` (mise shim execs the
 # real binary path), argv[1] is exactly this script; a shell running
 # `node --check github-mcp-proxy.mjs` or an editor mentioning the file never matches
@@ -30,6 +38,7 @@ pid() {
 
 case "${1:-}" in
   up)
+    need_policy
     if [ -n "$(pid)" ]; then echo "already running (pid $(pid))"; exit 0; fi
     mkdir -p "$(dirname "$LOG")"
     chmod 700 "$STATE" 2>/dev/null || true
@@ -52,10 +61,12 @@ case "${1:-}" in
     echo "stopped"
     ;;
   stamp)
+    need_policy
     node "$HOME/.local/bin/$SELF" --stamp || exit 1
     echo "apply it: $0 down && $0 up"
     ;;
   check)
+    need_policy
     node "$HOME/.local/bin/$SELF" --check
     ;;
   status)

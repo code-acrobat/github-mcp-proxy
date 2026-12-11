@@ -60,6 +60,19 @@ const HOP = new Set([
 
 const token = () => execFileSync("gh", ["auth", "token"], { encoding: "utf8" }).trim()
 
+const policyOff = (v) => /^(0|off|no|false)$/i.test(String(v ?? "").trim())
+const POLICY_OFF = policyOff(process.env.GITHUB_MCP_POLICY)
+let policy = null
+if (!POLICY_OFF) {
+  try {
+    const { createPolicy } = await import("./github-mcp-policy.mjs")
+    policy = createPolicy({ token })
+  } catch (e) {
+    console.error(`policy: ${e.message} — set GITHUB_MCP_POLICY=off to run without the policy tier`)
+    process.exit(1)
+  }
+}
+
 // Call rules, read once at start (edit file, then down + up to apply).
 // Missing file = no rules = forward everything (backward compatible).
 // Startup sanity: entries must be {tool: string, if?: object, reason?: string};
@@ -158,8 +171,140 @@ eq("inventory diff: removed", true, same(inventoryDiff(["a", "b"], ["a"]), { add
 eq("inventory formatting: short list", true, fmtList(["x"]) === "x")
 eq("inventory formatting: caps long lists", true, fmtList(["1", "2", "3", "4", "5", "6", "7"]) === "1, 2, 3, 4, 5, 6 +1 more")
 eq("curated default keeps advisory lookups on", true, DEFAULT_TOOLSETS.split(",").includes("security_advisories"))
+  const { createPolicy, policyConfig } = await import("./github-mcp-policy.mjs")
+  eq("policy switch: off/0/no/false disable the tier", true, ["off", "0", "no", "false", "OFF"].every(policyOff))
+  eq("policy switch: anything else leaves it on", false, policyOff("on") || policyOff(""))
+  const route = (map) => async (url) => {
+    const hit = map[new URL(url).pathname]
+    if (hit === undefined) return { ok: false, status: 404, json: async () => ({}) }
+    if (typeof hit === "number") return { ok: false, status: hit, json: async () => ({}) }
+    return { ok: true, status: 200, json: async () => hit }
+  }
+  const guard = (cfg, map) => createPolicy({ config: cfg, token: () => "t", fetchImpl: route(map) })
+  const prCall = (name, args) => ({ method: "tools/call", params: { name, arguments: args } })
+  const refused = async (p, call) => Boolean(await p.decide(call))
+  const own = { writes: "own", comments: "own" }
+  eq("policy: any leaves calls alone", false,
+    await refused(guard({ writes: "any", comments: "any" }, {}),
+      prCall("update_pull_request", { owner: "a", repo: "b", pullNumber: 1 })))
+  eq("policy: own refuses a foreign pull request", true,
+    await refused(guard(own, { "/user": { login: "bob" }, "/repos/a/b/pulls/7": { user: { login: "alice" } } }),
+      prCall("update_pull_request", { owner: "a", repo: "b", pullNumber: 7 })))
+  eq("policy: own allows your own pull request", false,
+    await refused(guard(own, { "/user": { login: "bob" }, "/repos/a/b/pulls/7": { user: { login: "bob" } } }),
+      prCall("update_pull_request", { owner: "a", repo: "b", pullNumber: 7 })))
+  eq("policy: own allows creating pull requests", false,
+    await refused(guard(own, {}), prCall("create_pull_request", { owner: "a", repo: "b" })))
+  eq("policy: own refuses comments on a foreign pull request", true,
+    await refused(
+      guard(own, { "/user": { login: "bob" }, "/repos/a/b/issues/7": { user: { login: "alice" }, pull_request: {} } }),
+      prCall("add_issue_comment", { owner: "a", repo: "b", issue_number: 7, body: "x" })))
+  eq("policy: own leaves plain issues alone", false,
+    await refused(guard(own, { "/user": { login: "bob" }, "/repos/a/b/issues/8": { user: { login: "alice" } } }),
+      prCall("add_issue_comment", { owner: "a", repo: "b", issue_number: 8, body: "x" })))
+  eq("policy: a failed lookup is a refusal", true,
+    await refused(guard(own, { "/user": { login: "bob" }, "/repos/a/b/pulls/7": 500 }),
+      prCall("update_pull_request", { owner: "a", repo: "b", pullNumber: 7 })))
+  eq("policy: own allows commenting on your own pull request", false,
+    await refused(
+      guard(own, { "/user": { login: "bob" }, "/repos/a/b/issues/9": { user: { login: "bob" }, pull_request: {} } }),
+      prCall("add_issue_comment", { owner: "a", repo: "b", issue_number: 9, body: "x" })))
+  eq("policy: writes=none refuses a change without a lookup", true,
+    Boolean(
+      (await guard({ writes: "none", comments: "any" }, {}).decide(
+        prCall("update_pull_request", { owner: "a", repo: "b", pullNumber: 7 })))?.startsWith("GITHUB_MCP_PR_WRITES=none"),
+    ))
+  eq("policy: comments=none leaves changes alone", false,
+    await refused(guard({ writes: "any", comments: "none" }, {}),
+      prCall("update_pull_request", { owner: "a", repo: "b", pullNumber: 7 })))
+  const comments = {
+    "/user": { login: "bob" },
+    "/repos/a/b/pulls/7": { user: { login: "alice" } },
+    "/repos/a/b/pulls/9": { user: { login: "bob" } },
+    "/repos/a/b/issues/9": { user: { login: "bob" }, pull_request: {} },
+    "/repos/a/b/issues/comments/5": { issue_url: "https://api.github.com/repos/a/b/issues/7" },
+    "/repos/a/b/issues/comments/6": { issue_url: "https://api.github.com/repos/a/b/issues/9" },
+    "/repos/a/b/pulls/comments/3": { pull_request_url: "https://api.github.com/repos/a/b/pulls/7" },
+    "/repos/a/b/pulls/comments/4": { pull_request_url: "https://api.github.com/repos/a/b/pulls/9" },
+  }
+  eq("policy: a comment id beats a decoy issue number", true,
+    await refused(guard(own, comments),
+      prCall("add_issue_comment", { owner: "a", repo: "b", issue_number: 9, comment_id: 5, body: "x" })))
+  eq("policy: a reaction on your own pull request passes", false,
+    await refused(guard(own, comments),
+      prCall("add_issue_comment", { owner: "a", repo: "b", issue_number: 9, comment_id: 6, reaction: "+1" })))
+  eq("policy: update_issue_comment resolves its pull request", true,
+    await refused(guard(own, comments), prCall("update_issue_comment", { owner: "a", repo: "b", comment_id: 5, body: "x" })))
+  eq("policy: a reply without pullNumber resolves via its comment id", true,
+    await refused(guard(own, comments),
+      prCall("add_reply_to_pull_request_comment", { owner: "a", repo: "b", commentId: 3, body: "x" })))
+  eq("policy: a reply on your own pull request passes without pullNumber", false,
+    await refused(guard(own, comments),
+      prCall("add_reply_to_pull_request_comment", { owner: "a", repo: "b", commentId: 4, body: "x" })))
+  eq("policy: comments=none refuses a threaded reply", true,
+    await refused(guard({ writes: "any", comments: "none" }, {}),
+      prCall("add_reply_to_pull_request_comment", { owner: "a", repo: "b", pullNumber: 7, commentId: 3, body: "x" })))
+  eq("policy: own refuses requesting a review on a foreign pull request", true,
+    await refused(guard(own, { "/user": { login: "bob" }, "/repos/a/b/pulls/7": { user: { login: "alice" } } }),
+      prCall("request_copilot_review", { owner: "a", repo: "b", pullNumber: 7 })))
+  eq("policy: issue_write creating an issue is not a pull request write", false,
+    await refused(guard(own, {}), prCall("issue_write", { owner: "a", repo: "b", method: "create", title: "x" })))
+  eq("policy: an issue_write update with a string number is refused", true,
+    await refused(guard(own, {}), prCall("issue_write", { owner: "a", repo: "b", method: "update", issue_number: "7", title: "x" })))
+  eq("policy: an issue_write update with a misspelt number field is refused", true,
+    await refused(guard(own, {}), prCall("issue_write", { owner: "a", repo: "b", method: "update", issueNumber: 7, title: "x" })))
+  eq("policy: a comment id that is not a number is refused", true,
+    await refused(guard(own, comments),
+      prCall("add_issue_comment", { owner: "a", repo: "b", issue_number: 9, comment_id: "5/../7", body: "x" })))
+  eq("policy: an issue_write update without a method is refused", true,
+    await refused(guard(own, {}), prCall("issue_write", { owner: "a", repo: "b", issue_number: "7", title: "x" })))
+  eq("policy: issue_write updating a foreign pull request is refused", true,
+    await refused(
+      guard(own, { "/user": { login: "bob" }, "/repos/a/b/issues/7": { user: { login: "alice" }, pull_request: {} } }),
+      prCall("issue_write", { owner: "a", repo: "b", issue_number: 7, method: "update", title: "x" })))
+  eq("policy: issue_write updating a plain issue passes", false,
+    await refused(guard(own, { "/user": { login: "bob" }, "/repos/a/b/issues/8": { user: { login: "alice" } } }),
+      prCall("issue_write", { owner: "a", repo: "b", issue_number: 8, method: "update", title: "x" })))
+  eq("policy: none refuses creating pull requests", true,
+    await refused(guard({ writes: "none", comments: "none" }, {}), prCall("create_pull_request", { owner: "a", repo: "b" })))
+  eq("policy: stale guards surface in coverage", true,
+    guard(own, {}).coverage(["get_me"]).stale.includes("update_pull_request"))
+  const batchStub = { active: true, decide: async (c) => (c.params.name === "merge_pull_request" ? "refused" : null) }
+  eq("policy: a refused call inside a batch blocks the batch", true,
+    Boolean(await policyReason(batchStub, [prCall("get_me", {}), prCall("merge_pull_request", {})])))
+  eq("policy: an allowed single call passes", false, Boolean(await policyReason(batchStub, prCall("get_me", {}))))
+  eq("policy: a throwing decision refuses instead of passing", true,
+    Boolean(await policyReason({ active: true, decide: async () => { throw new Error("boom") } }, prCall("get_me", {}))))
+  let typo = false
+  try {
+    policyConfig({ GITHUB_MCP_PR_WRITES: "nope" })
+  } catch {
+    typo = true
+  }
+  eq("policy: a knob typo is refused at startup", true, typo)
 console.log("selftest ok")
   process.exit(0)
+}
+
+async function policyReason(pol, body) {
+  if (pol == null || body == null || typeof body !== "object") return null
+  const calls = Array.isArray(body)
+    ? body.filter((m) => m && m.method === "tools/call")
+    : body.method === "tools/call"
+      ? [body]
+      : []
+  for (const c of calls) {
+    if (typeof c?.params?.name !== "string")
+      return Array.isArray(body) ? "batch hides a tools/call (no tool name)" : "tools/call without a tool name"
+    let reason = null
+    try {
+      reason = await pol.decide(c)
+    } catch (e) {
+      reason = `policy check failed: ${e.message}`
+    }
+    if (reason != null) return Array.isArray(body) ? `batch hides a tools/call (${reason})` : reason
+  }
+  return null
 }
 
 // One place speaks the session protocol: identity + inventory, with the same
@@ -295,6 +440,10 @@ if (process.argv.includes("--check")) {
     console.log(`upstream: ${info.name ?? "?"} ${info.version}  latest release ${release ?? "unresolved"}`)
     console.log(`inventory: ${live.length} live / ${stampedTools.length} stamped — +${added.length} [${fmtList(added) || "-"}] -${gone.length} [${fmtList(gone) || "-"}]`)
     console.log(`policy  : stamped ${JSON.stringify(rulesCfg?.snapshot ?? null)} now ${JSON.stringify(policyNow())}`)
+    const stale = policy ? policy.coverage(live).stale : []
+    console.log(
+      `guards  : ${POLICY_OFF ? "off (GITHUB_MCP_POLICY=off)" : stale.length ? `stale [${fmtList(stale)}] — no live tool of that name (a readonly install or a narrow toolset hides them; not drift)` : "match the inventory"}`,
+    )
     const drift = added.length || gone.length || !policySame
     process.exit(drift ? 1 : 0)
   } catch (e) {
@@ -377,7 +526,7 @@ http.createServer((req, res) => {
   }
   const chunks = []
   req.on("data", (c) => chunks.push(c))
-  req.on("end", () => {
+  req.on("end", async () => {
     const raw = Buffer.concat(chunks)
     // Buffer requests only so tools/call can be ruled on; forward raw bytes.
     // Every tools/call must face policy on its own - a denied call must not
@@ -413,6 +562,7 @@ http.createServer((req, res) => {
         if (!reason && lockReason && body?.method === "tools/call") reason = lockReason
       }
     }
+    if (!reason) reason = await policyReason(policy, body)
     if (reason) {
       console.log(`${new Date().toISOString()} blocked tools/call: ${reason}`)
       res.writeHead(200, { "content-type": "application/json" })
@@ -442,23 +592,30 @@ http.createServer((req, res) => {
     }
     headers["user-agent"] = "github-mcp-proxy"
 
-    const up = https.request(
-      {
-        hostname: TARGET.hostname,
-        port: 443,
-        path: TARGET.pathname + TARGET.search,
-        method: req.method,
-        headers,
-      },
-      (ures) => {
-        const rh = {}
-        for (const [k, v] of Object.entries(ures.headers)) {
-          if (!HOP.has(k.toLowerCase())) rh[k] = v
-        }
-        res.writeHead(ures.statusCode ?? 502, rh)
-        ures.pipe(res) // streams SSE; never buffer
-      },
-    )
+    let up
+    try {
+      up = https.request(
+        {
+          hostname: TARGET.hostname,
+          port: 443,
+          path: TARGET.pathname + TARGET.search,
+          method: req.method,
+          headers,
+        },
+        (ures) => {
+          const rh = {}
+          for (const [k, v] of Object.entries(ures.headers)) {
+            if (!HOP.has(k.toLowerCase())) rh[k] = v
+          }
+          res.writeHead(ures.statusCode ?? 502, rh)
+          ures.pipe(res) // streams SSE; never buffer
+        },
+      )
+    } catch (e) {
+      res.writeHead(500, { "content-type": "text/plain" })
+      res.end(`upstream request failed: ${e.message}`)
+      return
+    }
     up.on("error", (e) => {
       if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain" })
       res.end(String(e))
@@ -467,6 +624,6 @@ http.createServer((req, res) => {
   })
 }).listen(PORT, "127.0.0.1", () => {
   console.log(
-    `github mcp proxy on 127.0.0.1:${PORT} -> ${TARGET.href}${FLAGS ? ` (${FLAGS})` : ""}`,
+    `github mcp proxy on 127.0.0.1:${PORT} -> ${TARGET.href}${FLAGS ? ` (${FLAGS})` : ""}${POLICY_OFF ? " (guards: off)" : policy?.active ? ` (guards: ${policy.label})` : ""}`,
   )
 })

@@ -21,12 +21,13 @@ time, and is never written to disk or passed into the sandbox.
 
 | file | what it is |
 |------|------------|
-| `github-mcp-proxy.mjs` | the proxy: node, no dependencies, listens on `127.0.0.1:3719/mcp` |
+| `github-mcp-proxy.mjs` | the proxy: node, no dependencies, listens on `127.0.0.1:3719/mcp`; the static filter |
+| `github-mcp-policy.mjs` | the policy tier: decisions that need a forge lookup (see "Guards") |
 | `github-mcp-proxy.sh`  | control script: `up`, `down`, `status`; sources `~/.config/github-mcp-proxy/env` if present |
 | `github-mcp-proxy.rules.json` | call rules: `tools/call` requests matching a rule are answered locally, never forwarded |
 | `skills/github-mcp-proxy-rules/` | install skill: three rule profiles plus the schema drift check (see "Call filtering") |
 | `tests/` | `validate.sh` (offline rule validation) and `e2e.sh` (live profile walk) |
-| `.github/workflows/ci.yml` | CI: syntax checks + offline rule validation on every push/PR |
+| `.github/workflows/ci.yml` | CI: syntax checks, proxy selftest and offline rule validation on every push/PR |
 
 ## Install
 
@@ -34,7 +35,7 @@ Prerequisites: `node`, and `gh` logged in (`gh auth status` must succeed on
 the host).
 
 ```sh
-cp github-mcp-proxy.mjs github-mcp-proxy.sh github-mcp-proxy.rules.json ~/.local/bin/
+cp github-mcp-proxy.mjs github-mcp-policy.mjs github-mcp-proxy.sh github-mcp-proxy.rules.json ~/.local/bin/
 chmod +x ~/.local/bin/github-mcp-proxy.mjs ~/.local/bin/github-mcp-proxy.sh
 
 github-mcp-proxy.sh up        # starts it in the background (nohup)
@@ -418,6 +419,56 @@ github-mcp-proxy.sh down && github-mcp-proxy.sh up   # rules load at up
 | `corporate-assisted` | approvals + direct push/commit/delete on `main`/`master` (PR flow stays the only road, even for tokens that could bypass branch protection) |
 | `corporate-agentic` | whole tools: merge, push, commit, delete, create repo - plus approvals; the safety net under broad permission pins |
 
+### Guards: decisions that need a lookup
+
+Deny rules are a pure function of the call, which is what keeps them
+offline-validatable and stamped. "Is this pull request mine?" cannot be answered
+that way, so it lives in a second tier that may only add refusals, never remove
+one, and fails closed:
+
+```sh
+GITHUB_MCP_PR_WRITES=own    # create / change / delete pull requests
+GITHUB_MCP_PR_COMMENTS=own  # write / delete comments and reviews
+```
+
+Each takes `own`, `any` (the default) or `none`; both are read at `up` (so
+`down && up` applies them) and a client cannot lift them, the same host-side
+property as `GITHUB_MCP_READONLY`.
+
+With `own`, the guard reads the pull request and compares its author with the
+authenticated `gh` user. Under the writes knob: `update_pull_request`,
+`update_pull_request_branch`, `merge_pull_request`, `request_copilot_review`,
+and `issue_write` when it updates an existing number (creating an issue is not
+a pull-request write). Under the comments knob: `add_issue_comment`,
+`add_reply_to_pull_request_comment`, `add_comment_to_pending_review` and
+`update_issue_comment` and `pull_request_review_write` - pull-request comments
+arrive as issue comments, so those resolve the number first and leave plain
+issues alone. A call that addresses a comment by id (reply, edit, reaction)
+resolves the pull request from that comment, so a number on the call cannot
+point at the wrong one. `create_pull_request` has no author to compare and is
+refused only by `none`.
+
+A lookup failure - no token, 401/403/404, network, rate limit - refuses the
+call and says why. With `own` set, an unreachable `api.github.com` therefore
+stops pull-request writes instead of guessing; reads are never affected, and
+with both knobs at `any` no lookup happens at all. `GITHUB_MCP_API` overrides
+the API base for an enterprise host, and the identity is cached for the
+process, so a re-minted token takes `down && up` like every other host-side
+change.
+
+Guards are policy, not inventory: they stay out of the stamp, so flipping one
+needs no re-stamp. `github-mcp-proxy.sh check` reports a guard whose tool is not
+registered (`guards: stale [...]`) as information, not drift - a readonly
+install or a narrow toolset hides the write tools, and a renamed one would
+otherwise disarm its guard silently.
+
+**Switch it off.** `GITHUB_MCP_POLICY=off` skips the tier entirely: the module
+is not even loaded, no lookup happens, and the static filter is all that
+remains - the pre-policy behaviour, minus the tier. Put it in
+`~/.config/github-mcp-proxy/env` and `down && up`. That is the incident lever
+when a guard misbehaves and there is no time to fix it; the knobs' values stay
+in the file for when it comes back.
+
 ## Production safeguards
 
 A hobby setup is one personal token and one human at the keyboard. For
@@ -495,8 +546,9 @@ install, and you can read the whole thing in one sitting.
   rules. Needs the install in `~/.local/bin` and a reachable upstream;
   exit 0 = all green.
 
-CI (`.github/workflows/ci.yml`) runs the syntax checks and the offline
-test on every push and pull request. The e2e stays local on purpose: it
+CI (`.github/workflows/ci.yml`) runs the syntax checks, the proxy selftest
+(filter and guard decisions, offline) and the offline rule test on every push
+and pull request. The e2e stays local on purpose: it
 needs a logged-in `gh` with GitHub MCP access on the host, and CI must
 not hold that credential.
 

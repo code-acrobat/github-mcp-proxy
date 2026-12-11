@@ -10,7 +10,8 @@ link across instead of copying text.
 
 | path | what it is |
 |------|------------|
-| `github-mcp-proxy.mjs` | the proxy: node, zero dependencies, stdlib only |
+| `github-mcp-proxy.mjs` | the proxy: node, zero dependencies, stdlib only; static filter + request path |
+| `github-mcp-policy.mjs` | the policy tier: decisions that need a forge lookup (helpers, knobs, coverage) |
 | `github-mcp-proxy.sh` | `up` / `down` / `status`; `up` runs the installed copy `~/.local/bin/github-mcp-proxy.mjs` |
 | `github-mcp-proxy.rules.json` | committed default rules (= `hobby` profile); this is what installs |
 | `skills/github-mcp-proxy-rules/` | install skill: `SKILL.md` (setup flow incl. drift check), `profiles/` (hobby, corporate-assisted, corporate-agentic), `validate.jq`, `tools-list@<tag>.json` snapshot |
@@ -34,8 +35,10 @@ Then, depending on what `check` says:
 
 | `check` says | do |
 |---|---|
-| **inventory drift** (`+[tool]` / `-[tool]`) | re-stamp: `github-mcp-proxy.sh stamp && github-mcp-proxy.sh down && up`. Read the diff the stamp prints: a **new** tool is worth a look — if it writes or touches repositories, add it to `deny_tools` **before** stamping (a second `stamp` afterwards is harmless). |
+| **inventory drift** (`+[tool]` / `-[tool]`) | re-stamp: `github-mcp-proxy.sh stamp && github-mcp-proxy.sh down && up`. Read the diff the stamp prints: a **new** tool is worth a look — if it writes or touches repositories, add it to `deny_tools` (or to a guard) **before** stamping (a second `stamp` afterwards is harmless). |
 | **policy drift** (`readonly` / `toolsets` changed) | expected when you flipped `GITHUB_MCP_READONLY` or the toolsets — re-stamp and restart. |
+| **`guards: stale [...]`** | informational, not drift: no registered tool of that name. With `GITHUB_MCP_READONLY=1` or a narrow toolset that is expected; otherwise the tool may have been renamed - re-read it and update `github-mcp-policy.mjs`. Guards are not stamped, so no re-stamp is involved. |
+| **a guard misbehaves and there is no time to fix it** | `GITHUB_MCP_POLICY=off` in the env file, then `down && up`: the module is not loaded, no lookup happens, the static filter still applies. Re-enable by removing the line. |
 | **release note only** (newer release, inventory identical) | nothing is blocked; re-stamp when convenient. |
 | **identity change** (upstream renamed itself) | re-stamp; the stamp records the new name. |
 | **`stamp` fails** | it needs a reachable upstream and a logged-in `gh` (`gh auth status`). The lock does not block this path. |
@@ -45,13 +48,10 @@ Verify after repairing: `github-mcp-proxy.sh check` exits 0 and the log line is
 
 **If the installed copy is older than the repo** (a release changed the rules
 format, the control script, or `--stamp` itself), refresh it first — the
-installed `~/.local/bin/github-mcp-proxy.{mjs,sh,rules.json}` is a copy, not a
-link:
+installed `~/.local/bin/github-mcp-proxy.*` is a copy, not a link:
 
 ```sh
-# tngomac users: re-running the component does both steps in one go
-~/tngomac_workspace/tngomac/bin/install.sh github
-# standalone installs: copy the three files from the clone, then stamp as above
+# copy the four files from the clone (or re-run whatever installer placed them), then stamp as above
 ```
 
 Rule of thumb for agents: **`check` → read the diff → `stamp` → `down && up` →
@@ -68,9 +68,11 @@ Rule of thumb for agents: **`check` → read the diff → `stamp` → `down && u
 
 
 - **Request flow:** buffer body -> browser guard (`Origin` or
-  `Sec-Fetch-Site` present -> 403 text/plain) -> JSON parse -> policy
-  check -> inject `Authorization: Bearer $(gh auth token)` -> forward raw
-  bytes. `x-mcp-toolsets` is always injected: `GITHUB_MCP_TOOLSETS` when
+  `Sec-Fetch-Site` present -> 403 text/plain) -> JSON parse -> static
+  filter (`blockedReason`) -> policy check (`github-mcp-policy.mjs`, may
+  call `api.github.com`) -> inject `Authorization: Bearer $(gh auth token)`
+  -> forward raw bytes. The policy tier may only add refusals, never remove
+  one, and a failed lookup refuses (fail closed). `x-mcp-toolsets` is always injected: `GITHUB_MCP_TOOLSETS` when
   set (even empty), else the curated `DEFAULT_TOOLSETS` =
   `default,security_advisories` (advisory lookups are on by default);
   `GITHUB_MCP_READONLY=1` injects
@@ -117,6 +119,16 @@ Rule of thumb for agents: **`check` → read the diff → `stamp` → `down && u
   are dropped and logged; upstream drift silently disarms a rule). This
   is accepted, which is why the drift check in the skill and
   `tests/validate.sh` exist - keep them in sync with any grammar change.
+- **The policy tier has a kill switch.** `GITHUB_MCP_POLICY=off` skips the
+  module (not even imported), which is the documented incident lever; it is
+  the only way to run the pre-policy behaviour, and it must stay one env line.
+- **Guards fail closed and are not rules.** The static filter stays a pure
+  function of the call (offline-validatable, stamped); anything needing a
+  lookup lives in `github-mcp-policy.mjs`, is configured by host-side env
+  only, refuses when it cannot resolve, and is deliberately absent from the
+  stamp and the inventory hash. `--check` reports guards whose tool is gone
+  upstream; keep the mapping in that file in step with the schema
+  generation.
 - **`pid()` in the control script is anchored on purpose:**
   `^(.*/)?node [^ ]*/github-mcp-proxy\.mjs$`. An unanchored pattern
   matched shells running `node --check` (and `down` killed them); a plain
@@ -144,8 +156,9 @@ itself; read those instead of restating them here.
 
 ```sh
 node --check github-mcp-proxy.mjs
+node --check github-mcp-policy.mjs
 for f in github-mcp-proxy.sh tests/*.sh; do bash -n "$f"; done
-node github-mcp-proxy.mjs --selftest   # policy logic: scope args, subjects, empty scope
+node github-mcp-proxy.mjs --selftest   # filter + guard decisions, offline
 tests/validate.sh   # offline: no network, no proxy
 tests/e2e.sh        # live: installs files to ~/.local/bin, walks all
                     # three profiles, restores the shipped rules; needs
@@ -157,8 +170,9 @@ never hold a `gh` credential.
 
 ## House rules
 
-- No new dependencies, no framework, no speculative structure - one file
-  doing the minimum is the point.
+- No new dependencies, no framework, no speculative structure - the proxy
+  and its policy tier stay two small files doing the minimum, split where
+  one needs the network and the other must not.
 - Keep personal and machine-specific paths out of the repo (sane generic
   examples like `~/.local/bin` are fine); grep the diff before
   committing.
