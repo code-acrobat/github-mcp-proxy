@@ -226,12 +226,16 @@ Deliberately minimal. Treat it as a tool you read and run, not a product:
 
 - **No version pinning.** It runs whatever `node` and `gh` are on your `PATH`
   and talks to whatever GitHub serves today.
-- **No releases.** `git pull` is the upgrade path; there are no tags, no
-  changelog, no npm package (installation is copying two files). Dependabot
-  watches the CI action and nothing else.
+- **Tagged releases, no package.** A `v*` tag runs the same checks as CI, writes
+  `SHA256SUMS` and publishes a GitHub release with the notes from
+  `CHANGELOG.md`; the assets are the four files install copies. Nothing is
+  published to npm, the sandbox still installs by copying files, and `git pull`
+  remains a valid upgrade path. Dependabot watches the CI action and nothing
+  else.
 - **CI runs the checks, and that is all.** The workflow runs the syntax checks,
   the proxy selftest and the offline smoke suite - it is the same list a
-  contributor runs by hand, not a linter fleet or a release pipeline.
+  contributor runs by hand, not a linter fleet. The release workflow reuses
+  that list before it writes checksums and creates the release.
 - **No auto-restart.** One plain background process, no systemd unit; it dies
   on reboot or logout (see Install).
 

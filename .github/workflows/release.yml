@@ -1,0 +1,33 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: checks
+        run: |
+          node --check github-mcp-proxy.mjs
+          node --check github-mcp-policy.mjs
+          for f in github-mcp-proxy.sh tests/*.sh; do bash -n "$f"; done
+          node github-mcp-proxy.mjs --selftest
+          tests/validate.sh
+      - name: checksums
+        run: sha256sum github-mcp-proxy.mjs github-mcp-policy.mjs github-mcp-proxy.sh github-mcp-proxy.rules.json CHANGELOG.md > SHA256SUMS
+      - name: create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          notes="$(awk -v h="## [$ver]" 'index($0, h) == 1 { f = 1; next } f && /^## / { exit } f' CHANGELOG.md)"
+          args=(--title "$GITHUB_REF_NAME")
+          if [ -n "$notes" ]; then args+=(--notes "$notes"); else args+=(--generate-notes); fi
+          gh release create "$GITHUB_REF_NAME" "${args[@]}" \
+            github-mcp-proxy.mjs github-mcp-policy.mjs github-mcp-proxy.sh github-mcp-proxy.rules.json CHANGELOG.md SHA256SUMS
