@@ -17,6 +17,8 @@ link across instead of copying text.
 | `skills/github-mcp-proxy-rules/` | install skill: `SKILL.md` (setup flow incl. drift check), `profiles/` (hobby, corporate-assisted, corporate-agentic), `validate.jq`, `tools-list@<tag>.json` snapshot |
 | `tests/` | `validate.sh` (offline), `e2e.sh` (live) |
 | `.github/workflows/ci.yml` | CI: syntax checks + offline test only |
+| `.github/workflows/release.yml` | tag `v*`: calls the `ci` workflow (one check list, no drift), then `SHA256SUMS` and the GitHub release with notes cut from `CHANGELOG.md` |
+| `CHANGELOG.md` | Keep-a-Changelog; the release workflow extracts the `## [x.y.z]` section |
 
 ## Drift and recovery (the advice a session can follow)
 
